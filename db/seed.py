@@ -27,6 +27,7 @@ USERS = [
     ("PRV-0042", "provider@example.test", "Lakeside Family Clinic", "provider", "user", "PRV-0042"),
     ("MBR-100231", "member@example.test", "Jane Doe", "member", "user", "MBR-100231"),
     ("REV-01", "reviewer@example.test", "Alex Reviewer", "reviewer", "user", None),
+    ("REV-02", "reviewer2@example.test", "Riley Reviewer", "reviewer", "user", None),
     ("INV-01", "investigator@example.test", "Sam Investigator", "investigator", "user", None),
     ("OPS-01", "ops@example.test", "Platform lead", "ops", "operator", None),
 ]

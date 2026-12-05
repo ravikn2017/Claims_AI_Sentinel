@@ -275,6 +275,7 @@ Seeded demo logins use password `sentinel`:
 | provider@example.test | provider |
 | member@example.test | member |
 | reviewer@example.test | reviewer |
+| reviewer2@example.test | reviewer |
 | investigator@example.test | investigator |
 | ops@example.test | ops |
 

@@ -20,6 +20,7 @@ from adjudicator.consumer import consume  # noqa: E402
 from adjudicator.errors import AdjudicationError  # noqa: E402
 from adjudicator.relay import relay_loop  # noqa: E402
 from adjudicator.service import resume_investigation, resume_review  # noqa: E402
+from adjudicator.tasks import pick_up, release_expired  # noqa: E402
 from checks import platform_status  # noqa: E402
 
 PORT = 47113
@@ -29,6 +30,12 @@ logging.basicConfig(level=logging.INFO, format="%(name)s %(message)s")
 class InvestigationBody(BaseModel):
     outcome: str
     notes: str = ""
+    investigator: str = ""
+
+
+class ClaimBody(BaseModel):
+    assignee: str
+    role: str
 
 
 class ReviewBody(BaseModel):
@@ -69,9 +76,20 @@ async def health():
     return JSONResponse(status_code=code, content=status)
 
 
+@app.post("/review-tasks/release-expired")
+def release_expired_tasks():
+    released = release_expired()
+    return {"released": len(released)}
+
+
+@app.post("/review-tasks/{task_id}/claim")
+def claim_review_task(task_id: int, body: ClaimBody):
+    return _call(pick_up, task_id, body.assignee, body.role)
+
+
 @app.post("/adjudications/{claim_id}/{attempt}/investigation-result")
 def investigation_result(claim_id: str, attempt: int, body: InvestigationBody):
-    return _call(resume_investigation, claim_id, attempt, body.outcome, body.notes)
+    return _call(resume_investigation, claim_id, attempt, body.outcome, body.notes, body.investigator)
 
 
 @app.post("/adjudications/{claim_id}/{attempt}/review-decision")

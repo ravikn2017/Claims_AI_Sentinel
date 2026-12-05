@@ -75,10 +75,15 @@ def _resume(claim_id: str, attempt: int, node: str, payload: dict) -> dict:
         return {"result": "resumed", "status": (done.values or {}).get("status")}
 
 
-def resume_investigation(claim_id: str, attempt: int, outcome: str, notes: str) -> dict:
+def resume_investigation(claim_id: str, attempt: int, outcome: str, notes: str, investigator: str = "") -> dict:
     if outcome not in {"CLEARED", "CONFIRMED"}:
         raise AdjudicationError(422, "Outcome must be CLEARED or CONFIRMED")
-    return _resume(claim_id, attempt, "investigation", {"outcome": outcome, "notes": notes})
+    return _resume(
+        claim_id,
+        attempt,
+        "investigation",
+        {"outcome": outcome, "notes": notes, "investigator": investigator},
+    )
 
 
 def resume_review(claim_id: str, attempt: int, decision: str, allowed_amount: float, reviewer: str, notes: str) -> dict:

@@ -14,6 +14,7 @@ const demos: { email: string; role: string; detail: string }[] = [
   { email: "provider@example.test", role: "Provider", detail: "Lakeside Family Clinic" },
   { email: "member@example.test", role: "Member", detail: "Jane Doe" },
   { email: "reviewer@example.test", role: "Reviewer", detail: "Review queue" },
+  { email: "reviewer2@example.test", role: "Reviewer", detail: "Second reviewer" },
   { email: "investigator@example.test", role: "Investigator", detail: "Investigation queue" },
   { email: "ops@example.test", role: "Platform lead", detail: "Knowledge, audit, and the fraud model" },
 ];

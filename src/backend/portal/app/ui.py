@@ -545,23 +545,15 @@ def reference(kind: str, request: Request, q: str | None = None, plan_code: str 
     raise HTTPException(status_code=404, detail="Unknown reference")
 
 
-def _release_leases(conn) -> None:
-    conn.execute(
-        text(
-            """
-            UPDATE adjudication.review_tasks
-            SET status = 'OPEN', assignee = NULL, picked_at = NULL
-            WHERE status = 'IN_REVIEW' AND picked_at < now() - interval '30 minutes'
-            """
-        )
-    )
+def _release_expired() -> None:
+    _notify_adjudicator("/review-tasks/release-expired", {})
 
 
 @router.get("/review-tasks")
 def list_tasks(request: Request, status: str | None = None, task_type: str | None = None):
     _require(request, "reviewer", "investigator", "ops")
-    with portal_engine().begin() as conn:
-        _release_leases(conn)
+    _release_expired()
+    with portal_engine().connect() as conn:
         clauses = ["1 = 1"]
         params: dict = {}
         if status:
@@ -594,8 +586,8 @@ def list_tasks(request: Request, status: str | None = None, task_type: str | Non
 @router.get("/review-tasks/{task_id}")
 def read_task(task_id: int, request: Request):
     _require(request, "reviewer", "investigator", "ops")
-    with portal_engine().begin() as conn:
-        _release_leases(conn)
+    _release_expired()
+    with portal_engine().connect() as conn:
         row = conn.execute(
             text(
                 """
@@ -631,33 +623,11 @@ def read_task(task_id: int, request: Request):
 @router.post("/review-tasks/{task_id}/claim")
 def claim_task(task_id: int, request: Request):
     user = _require(request, "reviewer", "investigator")
-    assignee = _actor_id(request)
-    with portal_engine().begin() as conn:
-        current = conn.execute(
-            text("SELECT task_type FROM adjudication.review_tasks WHERE task_id = :task_id"),
-            {"task_id": task_id},
-        ).mappings().first()
-        if current is None:
-            raise HTTPException(status_code=404, detail="Task not found")
-        owner = "reviewer" if current["task_type"] == "REVIEW" else "investigator"
-        if user["role"] != owner:
-            raise HTTPException(status_code=403, detail="This queue belongs to someone else")
-        _release_leases(conn)
-        updated = conn.execute(
-            text(
-                """
-                UPDATE adjudication.review_tasks
-                SET status = 'IN_REVIEW', assignee = :assignee, picked_at = now()
-                WHERE task_id = :task_id AND status = 'OPEN'
-                RETURNING task_id, claim_id
-                """
-            ),
-            {"task_id": task_id, "assignee": assignee},
-        ).mappings().first()
-        if updated is None:
-            raise HTTPException(status_code=409, detail="Someone else already took this task")
-        _event(conn, updated["claim_id"], "REVIEW_PICKED_UP", assignee, {"assignee": assignee, "task_id": task_id})
-    return {"task_id": task_id, "assignee": assignee, "status": "IN_REVIEW"}
+    _release_expired()
+    return _notify_adjudicator(
+        f"/review-tasks/{task_id}/claim",
+        {"assignee": _actor_id(request), "role": user["role"]},
+    )
 
 
 def _open_assignment(task_id: int, request: Request, task_type: str) -> tuple[str, int]:
@@ -728,6 +698,7 @@ def decide_task(task_id: int, body: ReviewDecision, request: Request):
     _require(request, "reviewer")
     if body.decision not in {"APPROVED", "DENIED"}:
         raise HTTPException(status_code=422, detail="Decision must be APPROVED or DENIED")
+    _release_expired()
     claim_id, attempt = _open_assignment(task_id, request, "REVIEW")
     try:
         allowed = float(body.allowed_amount) if body.allowed_amount else 0
@@ -742,17 +713,13 @@ def decide_task(task_id: int, body: ReviewDecision, request: Request):
             "notes": body.notes,
         },
     )
-    recorded = _finish_task(
-        task_id,
-        request,
-        "REVIEW",
-        "REVIEW_DECIDED",
-        {"decision": body.decision, "allowed_amount": body.allowed_amount, "notes": body.notes, "reviewer": _actor_id(request)},
-    )
-    recorded["claim_status_unchanged"] = False
-    recorded["adjudicator"] = result.get("result")
-    recorded["detail"] = _closed_detail(body.decision, result)
-    return recorded
+    return {
+        "task_id": task_id,
+        "recorded": True,
+        "claim_status_unchanged": False,
+        "adjudicator": result.get("result"),
+        "detail": _closed_detail(body.decision, result),
+    }
 
 
 @router.post("/review-tasks/{task_id}/investigation")
@@ -760,104 +727,19 @@ def investigate_task(task_id: int, body: InvestigationResult, request: Request):
     _require(request, "investigator")
     if body.outcome not in {"CLEARED", "CONFIRMED"}:
         raise HTTPException(status_code=422, detail="Outcome must be CLEARED or CONFIRMED")
+    _release_expired()
     claim_id, attempt = _open_assignment(task_id, request, "INVESTIGATION")
     result = _notify_adjudicator(
         f"/adjudications/{claim_id}/{attempt}/investigation-result",
-        {"outcome": body.outcome, "notes": body.notes},
-    )
-    recorded = _finish_task(
-        task_id,
-        request,
-        "INVESTIGATION",
-        "INVESTIGATION_RESULT",
         {"outcome": body.outcome, "notes": body.notes, "investigator": _actor_id(request)},
     )
-    recorded["claim_status_unchanged"] = result.get("status") not in {"DECIDED", "RETURNED_TO_CLAIMANT"}
-    recorded["adjudicator"] = result.get("result")
-    recorded["detail"] = _closed_detail(body.outcome, result)
-    return recorded
-
-
-def _finish_task(task_id: int, request: Request, task_type: str, event_type: str, payload: dict) -> dict:
-    assignee = _actor_id(request)
-    with portal_engine().begin() as conn:
-        updated = conn.execute(
-            text(
-                """
-                UPDATE adjudication.review_tasks
-                SET status = 'DONE'
-                WHERE task_id = :task_id
-                  AND status IN ('IN_REVIEW', 'DONE')
-                  AND assignee = :assignee
-                  AND task_type = :task_type
-                RETURNING claim_id
-                """
-            ),
-            {"task_id": task_id, "assignee": assignee, "task_type": task_type},
-        ).mappings().first()
-        if updated is None:
-            raise HTTPException(status_code=403, detail="Only the assignee of an open task can decide")
-        if event_type == "INVESTIGATION_RESULT":
-            conn.execute(
-                text(
-                    """
-                    UPDATE adjudication.review_tasks
-                    SET summary = jsonb_set(
-                        COALESCE(summary, '{}'::jsonb),
-                        '{investigation}',
-                        CAST(:investigation AS jsonb),
-                        true
-                    )
-                    WHERE task_id = :task_id
-                    """
-                ),
-                {
-                    "task_id": task_id,
-                    "investigation": json.dumps(
-                        {
-                            "outcome": payload.get("outcome"),
-                            "notes": payload.get("notes") or "",
-                            "investigator": payload.get("investigator") or assignee,
-                        }
-                    ),
-                },
-            )
-        _event(conn, updated["claim_id"], event_type, assignee, payload)
     return {
         "task_id": task_id,
         "recorded": True,
-        "claim_status_unchanged": True,
-        "detail": "Recorded. The claim status changes when the adjudicator resumes the run.",
+        "claim_status_unchanged": result.get("status") not in {"DECIDED", "RETURNED_TO_CLAIMANT"},
+        "adjudicator": result.get("result"),
+        "detail": _closed_detail(body.outcome, result),
     }
-
-
-def _event(conn, claim_id: str, event_type: str, actor: str, payload: dict) -> None:
-    attempt = conn.execute(
-        text(
-            """
-            SELECT count(*) FROM claims.claim_status_history
-            WHERE claim_id = :claim_id AND to_status = 'VALIDATED'
-            """
-        ),
-        {"claim_id": claim_id},
-    ).scalar_one()
-    conn.execute(
-        text(
-            """
-            INSERT INTO adjudication.adjudication_event
-                (claim_id, adjudication_attempt, actor, event_type, payload)
-            VALUES
-                (:claim_id, :attempt, :actor, :event_type, CAST(:payload AS jsonb))
-            """
-        ),
-        {
-            "claim_id": claim_id,
-            "attempt": max(int(attempt), 1),
-            "actor": actor,
-            "event_type": event_type,
-            "payload": json.dumps(payload),
-        },
-    )
 
 
 def _refuse(question: str) -> bool:

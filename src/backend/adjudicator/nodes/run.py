@@ -149,9 +149,14 @@ def investigation(state: dict) -> dict:
         attempt,
         correlation_id,
         "INVESTIGATION_RESULT",
-        {"outcome": payload.get("outcome"), "notes": payload.get("notes") or ""},
+        {
+            "outcome": payload.get("outcome"),
+            "notes": payload.get("notes") or "",
+            "investigator": payload.get("investigator") or "",
+        },
         once=True,
     )
+    mark_done(claim_id, attempt, "INVESTIGATION")
     updated = {**state, "investigation": payload}
     step = investigation_route(updated)
     record_event(
